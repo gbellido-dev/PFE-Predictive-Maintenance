@@ -36,7 +36,6 @@ import sys
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report, confusion_matrix
-from sklearn.model_selection import train_test_split, GroupShuffleSplit
 
 from vibe_features import WIN, FEATURE_NAMES, extract_features
 from vibe_sim import CLASSES, random_window
@@ -85,6 +84,29 @@ def real_dataset(root, default_rpm):
                 y.append(label); groups.append(path); n += 1
             print(f"  {label:15s} {os.path.basename(path)}: {n} windows")
     return X, y, groups
+
+
+def split_train_test(y, groups, seed, test_frac=0.25):
+    """Per class: whole recordings go to test (never a file in both sets).
+    A class with a single recording is split in time instead: first 75 %
+    of its windows -> train, last 25 % -> test, dropping the one window that
+    overlaps the boundary."""
+    rng = np.random.default_rng(seed)
+    tr, te = [], []
+    for c in np.unique(y):
+        idx = np.where(y == c)[0]
+        gs = list(dict.fromkeys(groups[idx]))          # keep file order
+        if len(gs) >= 2:
+            rng.shuffle(gs)
+            n_te = max(1, int(round(len(gs) * test_frac)))
+            te_g = set(gs[:n_te])
+            for i in idx:
+                (te if groups[i] in te_g else tr).append(i)
+        else:
+            print(f"  warning: '{c}' has only 1 recording -> time split inside it")
+            cut = int(len(idx) * (1 - test_frac))
+            tr += list(idx[:cut]); te += list(idx[cut + 1:])
+    return np.array(tr), np.array(te)
 
 
 # ------------------------------------------------------------------- export
@@ -163,10 +185,9 @@ def main():
         sys.exit("no data")
     X = np.array(X, dtype=np.float32); y = np.array(y); groups = np.array(groups)
 
-    # split by recording (group) so overlapping windows of one file never
-    # land in both train and test -> honest accuracy on real data
-    gss = GroupShuffleSplit(n_splits=1, test_size=0.25, random_state=a.seed)
-    tr, te = next(gss.split(X, y, groups))
+    # split by recording so overlapping windows of one file never land in
+    # both train and test -> honest accuracy on real data
+    tr, te = split_train_test(y, groups, a.seed)
 
     rf = RandomForestClassifier(n_estimators=a.trees, max_depth=a.max_depth,
                                 min_samples_leaf=a.min_leaf, random_state=a.seed, n_jobs=-1)

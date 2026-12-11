@@ -33,7 +33,31 @@ probabilidad ≥ 0.60.
 | `vibe_features.py` | Port a Python de `ai_extract_features()` (debe ser idéntico al C). |
 | `vibe_sim.py` | Generador de vibraciones sintéticas, portado de `adxl_live_simulator.html` (mismo modelo físico de cada fallo) con rpm, severidad, ruido y ganancia aleatorios. |
 | `step4_build.py` | Genera/carga datos, entrena el Random Forest, evalúa y exporta `model_data.h`. |
+| `T114_vibe_recorder/` | Sketch grabador: mismo hardware (T114 + ADXL355), sin LoRa ni IA. Envía las muestras crudas por USB a 1000 Hz con el reloj del sensor (FIFO). |
+| `record.py` | Script de PC: recibe el stream y guarda el CSV ya en el formato de `step4_build.py`. |
 | `parity_test.py` + `parity_main.c` | Compila el `vibe_ai.h` **real** del firmware con el header generado y comprueba que C y Python dan las mismas features y la misma predicción. |
+
+## Grabar datos reales
+
+1. Flashea `T114_vibe_recorder/T114_vibe_recorder.ino` en el nodo (mismo
+   cableado que `T114_vibe_bridge`). Para volver a producción, flashea el
+   sketch normal.
+2. Mide las rpm reales del eje (tacómetro óptico, placa del motor, variador).
+3. Graba:
+
+```bash
+python record.py --port COM5 --label healthy   --machine bomba1 --rpm 1480 --seconds 120
+python record.py --port COM5 --label imbalance --machine bomba1 --rpm 1480 --seconds 120
+```
+
+Guarda en `../data/<label>/<machine>_rpm<rpm>_<fecha>.csv`. Muestra el RMS por
+eje cada segundo para comprobar que el sensor "ve" algo. Si se pierden
+muestras (USB o desbordamiento de la FIFO) corta la grabación en `_part1`,
+`_part2`... para que ninguna ventana cruce un hueco.
+
+Consejos: varios minutos por estado, a cada velocidad de trabajo, en cada
+máquina, y en varios días (temperatura, carga). Sin mover el sensor entre
+grabaciones de la misma máquina.
 
 ## Uso
 
@@ -72,9 +96,10 @@ del firmware). Las rpm se leen de una columna `rpm`, del nombre (`_rpm1480`) o
 de `--default-rpm`. Los nombres de carpeta son las etiquetas: puedes usar otras
 clases y el header se genera con ellas.
 
-El test se separa **por fichero** (no por ventana) para que ventanas solapadas
+El test se separa **por fichero** dentro de cada clase (no por ventana) para que ventanas solapadas
 de una misma grabación no estén en train y test a la vez: así la precisión con
-datos reales es honesta.
+datos reales es honesta. Si una clase tiene una sola grabación, se corta en el
+tiempo (75 % inicial para entrenar, 25 % final para test) y avisa.
 
 ## Avisos importantes
 
@@ -87,8 +112,14 @@ datos reales es honesta.
   acoplamiento, aflojar pernos, rodamiento dañado) a varias rpm. Si solo tienes
   datos sanos, considera un detector de anomalías por máquina en vez de un
   clasificador de 5 clases.
-* El firmware actual **no vuelca las muestras crudas a 1000 Hz** por serie (solo
-  imprime valores puntuales); para grabar datasets hace falta un pequeño sketch
-  de registro (o modificar el existente) que envíe `x,y,z` por USB.
+* **Las rpm importan.** Las features 1x/2x/3x son bandas centradas en múltiplos
+  de `rpm/60`. El firmware usa un valor fijo (`rpmSetting`, 1800 por defecto,
+  cambiable por serie con `RPM:`). Si la máquina gira a otra velocidad, las
+  bandas miran al sitio equivocado y el diagnóstico falla. Motor a red de 50 Hz
+  → valor fijo (p. ej. 1480 en un 4 polos). Con variador → hay que leer la
+  velocidad (variador/PLC por Modbus, tacómetro o estimarla del espectro).
+* El ADXL355 a 1000 Hz tiene un filtro interno a ~250 Hz, así que la banda
+  "alta" (150–500 Hz) en datos reales queda casi en 150–250 Hz. El simulador no
+  modela ese filtro: otro motivo para entrenar con datos reales.
 * Si cambias features, FS o WIN, hay que cambiar a la vez `vibe_features.py` y
   `vibe_ai.h`, y pasar `parity_test.py`.
